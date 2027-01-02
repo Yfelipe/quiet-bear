@@ -8,7 +8,7 @@ The app sends nothing here.
 
 | Entry | Meaning |
 | --- | --- |
-| `made` | When the versions were last really read from the sources. If this is more than 3 days ago, the file is stale. |
+| `made` | When the versions were last really read from the sources, never later than the run itself. If this is more than 3 days ago, the file is stale. |
 | `lines` | One entry per platform and major version, from iOS 27 and macOS 26 up. New majors are added automatically. |
 | `newest`, `newestPosted` | The newest version Apple offers in that line, and its date. |
 | `safe` | The lowest version of that line without a hole known to be used in attacks. It never goes down. |
@@ -36,8 +36,8 @@ If a source can't be read, its values from the day before stay. `safety/state.js
 Edit `safety/override.json` on `main`. The job then runs by itself within a few minutes.
 
 - `safe`: a version per platform and major, such as `"iOS": { "27": "27.3.1" }`. The higher of this and the job's own
-  answer wins. **Raising it can't be undone**, because the app also never goes back. A version above Apple's newest is
-  refused.
+  answer wins. **Raising it can't be undone**, because the app also never goes back. A version that Apple has
+  not released is refused, also one with a letter that no source lists.
 - `noFixYet`: `true` or `false`.
 - `attackSites`: site names in small letters, without `https://`, such as `"attack-site.com"`.
 - `why`: a note for people. It is not published in the file. This repository is public, so the note is too.

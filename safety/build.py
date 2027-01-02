@@ -81,7 +81,7 @@ def holes(value):
 
 
 def read_sofa(data, platform, now):
-    """{major: {"newest", "newestPosted", "releases": [(version, fixed, exploited)]}}"""
+    """{major: {"newest", "newestPosted", "improvements", "releases": [(version, fixed, exploited)]}}"""
     lines = {}
     for entry in data["OSVersions"]:
         major = int(re.search(r"(\d+)$", str(entry["OSVersion"]))[1])
@@ -107,7 +107,9 @@ def read_sofa(data, platform, now):
             releases.append((version, holes(release["CVEs"]) | exploited, exploited))
         if parse(newest)[0] != major or not releases:
             raise Wrong(f"{platform} {major} has another shape")
-        lines[major] = {"newest": newest, "newestPosted": posted.date().isoformat(), "releases": releases}
+        improvements = (data.get("BackgroundSecurityImprovements") or {}).get(str(major), ())
+        lines[major] = {"newest": newest, "newestPosted": posted.date().isoformat(), "releases": releases,
+                        "improvements": {tidy(f"{entry['Version']} {entry['VersionExtra']}") for entry in improvements}}
     if not lines:
         raise Wrong(f"no {platform} lines")
     return lines
@@ -202,10 +204,13 @@ def build(feeds, exploited, override, published, made, apple=None):
             by_hand = (override or {"safe": {}})["safe"].get((platform, major))
             if by_hand:
                 # The app never goes back to a lower version, so a slip here could not be undone.
-                # A letter (a background improvement) may be added: the feeds' newest never has one.
-                if parse(by_hand)[:3] > parse(newest["newest"])[:3] and not (old and parse(by_hand) <= parse(old["safe"])):
-                    problems.append(f"override.json asks for {platform} {by_hand}, above the newest known "
-                                    f"{newest['newest']}. Left out.")
+                # A letter (a background improvement) counts only if a source lists that very version.
+                listed = (new or {}).get("improvements", set()) | {
+                    version for name, version, _, _ in apple or () if name == platform}
+                real = by_hand in listed if parse(by_hand)[3] else parse(by_hand) <= parse(newest["newest"])
+                if not real and not (old and parse(by_hand) <= parse(old["safe"])):
+                    problems.append(f"override.json asks for {platform} {by_hand}, which Apple is not known to have "
+                                    f"released. The newest known is {newest['newest']}. Left out.")
                 else:
                     candidates.append((by_hand, True))
             safe, under_attack = max(candidates, key=lambda item: (parse(item[0]), item[1]))
@@ -226,7 +231,7 @@ def build(feeds, exploited, override, published, made, apple=None):
             "attackSites": kept["attackSites"]}, problems
 
 
-def check(file):
+def check(file, now):
     """The last look before anything is published."""
     if not {line["platform"] for line in file["lines"]} == set(PLATFORMS):
         raise Wrong("a platform is missing")
@@ -234,6 +239,9 @@ def check(file):
         if not (parse(f"{line['major']}.0") <= parse(line["safe"]) <= parse(line["newest"])
                 and parse(line["newest"])[0] == line["major"]):
             raise Wrong(f"versions do not fit together: {line}")
+    # Earlier is right when a source could not be read. Later would make an old file look fresh.
+    if moment(file["made"]) > now:
+        raise Wrong(f"made is later than this run: {file['made']}")
     if len(json.dumps(file)) > 200_000:
         raise Wrong("the file is too large for the app")
 
@@ -287,7 +295,7 @@ def run(root, now, get=download, get_feed=fetch, dry_run=False):
         raise Wrong("the versions have never been read, so there is nothing to publish")
     file, more = build(results, results.get("CISA"), override, published, min(times),
                        results.get(APPLE))
-    check(file)
+    check(file, now)
     text = json.dumps(file, indent=2) + "\n"
     if dry_run:
         print(text, end="")
