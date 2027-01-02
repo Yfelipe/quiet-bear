@@ -1,0 +1,99 @@
+name: Safety file
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["safety/override.json", "safety/build.py", "safety/watch.py", ".github/workflows/safety.yml"]
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: safety-${{ github.ref }}
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: python3 safety/test_build.py
+      - run: python3 safety/test_watch.py
+      - run: python3 safety/build.py --dry-run
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # commits safety.json
+      pages: write # asks for a new build of the page
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 safety/test_build.py
+      - name: Build the file
+        id: build
+        run: python3 safety/build.py || echo "look=1" >> "$GITHUB_OUTPUT"
+      - name: Publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add safety.json safety/state.json
+          if git diff --cached --quiet; then echo "Nothing new."; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Daily safety file"
+          git push
+          # A push made by a job does not always rebuild the page, so ask for it.
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds"
+      - name: Fail if a person should look
+        if: steps.build.outputs.look == '1'
+        run: echo "See the errors under 'Build the file'." && exit 1
+
+  # Notes what is new, on its own branch: everything on `main` is part of the public page.
+  watch:
+    needs: publish
+    if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # commits to the branch `watch`
+      issues: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - run: python3 safety/test_watch.py
+      - name: Look for what is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git ls-remote --exit-code origin watch > /dev/null; then
+            git fetch --depth 1 origin watch
+            git worktree add --detach ../notes FETCH_HEAD
+          else
+            git worktree add --detach --no-checkout ../notes
+            git -C ../notes checkout --orphan watch
+            git -C ../notes rm -rfq --cached .
+          fi
+          python3 safety/watch.py ../notes/watch
+          cd ../notes
+          if [ -f watch/issue.md ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "Check Quiet Bear against this" \
+              --body-file watch/issue.md --assignee "$GITHUB_REPOSITORY_OWNER"
+            rm watch/issue.md
+          fi
+          git add watch
+          if git diff --cached --quiet; then echo "Nothing new."; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "What is new"
+          git push origin HEAD:refs/heads/watch
