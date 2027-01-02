@@ -24,6 +24,9 @@ The job in `.github/workflows/safety.yml` runs every day at 05:17 UTC. `safety/b
 
 - [SOFA](https://sofa.macadmins.io) for Apple's releases and the holes they fix,
 - [CISA's list](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) of holes used in attacks,
+- [Apple's release feed](https://developer.apple.com/news/releases/), as a second check, so that a new version is not
+  missed when SOFA is late. It can raise `newest`, but not `safe`, because it does not say what was fixed. It does not
+  list updates for older Macs,
 - `safety/override.json`, written by hand.
 
 If a source can't be read, its values from the day before stay. `safety/state.json` remembers when each was last read.
@@ -49,7 +52,8 @@ If the edit has a mistake, the published values stay and the job fails, so GitHu
 After the file, `safety/watch.py` compares the public sources with the day before and writes what is new to
 [`watch/log.md`](https://github.com/Yfelipe/quiet-bear/blob/watch/watch/log.md) on the branch `watch`, which is not part
 of the published page: new Apple releases and background security improvements, holes newly known to be used in attacks,
-a `safe` version that went up, sources that fail, and posts about Apple's devices on Google's security blog.
+a `safe` version that went up, sources that fail, and posts that mention Apple's
+devices on Google's security blog and from The Citizen Lab. Posts are only listed, as titles and links.
 
 For a newly attacked hole, or a `safe` version that went up, it also opens an issue, "Check Quiet Bear against this".
 **The log and the issues are public.** Don't answer there what Quiet Bear does or doesn't stop. iVerify's blog is left

@@ -28,6 +28,7 @@ jobs:
       - run: python3 safety/test_build.py
       - run: python3 safety/test_watch.py
       - run: python3 safety/build.py --dry-run
+      - run: python3 safety/watch.py "$RUNNER_TEMP/watch" # tries every source; nothing is kept
 
   publish:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

@@ -10,14 +10,17 @@ import json
 import pathlib
 import re
 import sys
-import urllib.request
-import xml.etree.ElementTree as ElementTree
 from datetime import datetime, timezone
 
 import build
 
-POSTS = "Google's security blog"
-POSTS_FEED = "https://blog.google/security/rss/"
+# Posts are only listed in the log. They never open an issue or change a safe version.
+# The last value: also look in the full text, for a source whose titles seldom name a device.
+BLOGS = {
+    "Google's security blog": ("https://blog.google/security/rss/", "blog.google", False),
+    "The Citizen Lab": ("https://citizenlab.ca/feed/", "citizenlab.ca", True),
+}
+FULL_TEXT = "{http://purl.org/rss/1.0/modules/content/}encoded"
 APPLE_WORDS = re.compile(r"\b(iphones?|ipados|ios|macos|macs?|safari|webkit|apple)\b", re.I)
 PARTS = (  # the first that fits wins; anything else is "system"
     ("speed-up", re.compile(r"javascriptcore|\bjit\b", re.I)),
@@ -97,28 +100,20 @@ def unfixed(data, now):
             if entry.get("vendorProject") == "Apple" and int(entry["cveID"][4:8]) >= now.year - 1}
 
 
-def look_at_posts(body):
+def look_at_posts(body, name):
     """{link: title} of posts that are about Apple's devices."""
-    if b"<!DOCTYPE" in body or b"<!ENTITY" in body:
-        raise build.Wrong("the feed has a document type")
-    items = ElementTree.fromstring(body).findall("./channel/item")
-    if not items:
-        raise build.Wrong("the feed is empty")
+    _, host, full_text = BLOGS[name]
     posts = {}
-    for item in items:
-        title, url = item.findtext("title") or "", link((item.findtext("link") or "").strip(), "blog.google")
-        if url and APPLE_WORDS.search(title + " " + (item.findtext("description") or "")):
-            posts[url] = f"New post on {POSTS}: [{plain(title)}]({url})"
+    for item in build.feed_items(body):
+        title, url = item.findtext("title") or "", link((item.findtext("link") or "").strip(), host)
+        text = [title, item.findtext("description") or "", (item.findtext(FULL_TEXT) or "") if full_text else ""]
+        # Without the page's own code, so that an address or a picture's name doesn't count.
+        if url and APPLE_WORDS.search(re.sub(r"<[^>]*>", " ", " ".join(text))):
+            posts[url] = f"New post from {name}: [{plain(title)}]({url})"
     return posts
 
 
-def fetch_posts(url):
-    request = urllib.request.Request(url, headers={"User-Agent": "quiet-bear-safety-file"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read(8 * 1024 * 1024)
-
-
-def run(folder, published, now, get=build.download, get_posts=fetch_posts):
+def run(folder, published, now, get=build.download, get_feed=build.fetch):
     """Updates log.md and seen.json, writes issue.md if needed. Returns the new log lines."""
     folder.mkdir(parents=True, exist_ok=True)
     seen_file, log_file, issue_file = folder / "seen.json", folder / "log.md", folder / "issue.md"
@@ -165,10 +160,22 @@ def run(folder, published, now, get=build.download, get_posts=fetch_posts):
             attacked.setdefault(cve, sentence)
         if "CISA" not in known:
             started["attacked"] |= set(waiting)
-    posts = source(POSTS, lambda: look_at_posts(get_posts(POSTS_FEED))) or {}
-    notes.update(posts)
-    if POSTS not in known:
-        started["notes"] |= set(posts)
+    # Apple's own feed, for what SOFA does not have yet.
+    early = {}
+    for platform, version, _, url in source(
+            build.APPLE, lambda: build.read_apple(get_feed(build.APPLE_FEED), now)) or ():
+        key, page = f"{platform} {version}", link(url, "developer.apple.com")
+        if key not in notes:
+            early[key] = with_link(f"New Apple release: {key}", page) + \
+                ". SOFA does not list it yet, so whether it fixes an attacked hole is not known here"
+    notes.update(early)
+    if build.APPLE not in known:
+        started["notes"] |= set(early)
+    for name, (url, _, _) in BLOGS.items():
+        posts = source(name, lambda name=name, url=url: look_at_posts(get_feed(url), name)) or {}
+        notes.update(posts)
+        if name not in known:
+            started["notes"] |= set(posts)
 
     lines, urgent = [], []
     new = [name for name in ok if name not in known]
