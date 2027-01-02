@@ -201,12 +201,36 @@ class SafetyFile(unittest.TestCase):
         self.assertEqual(self.published()["attackSites"], ["attack-site.com", "b.attack-site.com"])
 
     def test_the_override_can_name_a_background_improvement(self):
+        self.sources["iOS"]["BackgroundSecurityImprovements"] = {"27": [{"Version": "27.3.1", "VersionExtra": "(a)"}]}
         self.override({**OVERRIDE, "safe": {"iOS": {"27": "27.3.1 (a)"}}})
         for day in range(2):
             self.run_job(NOW + timedelta(days=day))
             self.assertEqual(self.problems, [])
             self.assertEqual(self.line("iOS", 27)["safe"], "27.3.1 (a)")
             self.assertEqual(self.line("iOS", 27)["newest"], "27.3.1 (a)")
+
+    def test_safe_is_never_above_what_apple_released(self):
+        first = self.run_job()
+        self.sources["iOS"]["BackgroundSecurityImprovements"] = {"27": [{"Version": "27.3.1", "VersionExtra": "(a)"}]}
+        for version in ("27.3.2", "27.4", "27.3.1 (b)", "27.3.2 (a)"):
+            self.override({**OVERRIDE, "safe": {"iOS": {"27": version}}})
+            self.assertEqual(self.run_job(), first, version)
+            self.assertEqual(len(self.problems), 1, version)
+        broken = json.loads(json.dumps(first))
+        broken["lines"][0]["safe"] = "27.3.2"
+        with self.assertRaises(build.Wrong):
+            build.check(broken, NOW)
+
+    def test_made_is_never_later_than_the_run(self):
+        self.run_job()
+        before = (self.root / "safety.json").read_text()
+        later = build.stamp(NOW + timedelta(days=30))
+        (self.root / "safety/state.json").write_text(json.dumps({name: later for name in COPIES}))
+        with self.assertRaises(build.Wrong):
+            self.run_job(broken=["iOS", "macOS"])
+        self.assertEqual((self.root / "safety.json").read_text(), before)
+        # A run that reads the sources puts it right by itself.
+        self.assertEqual(self.run_job()["made"], "2027-01-02T10:00:00Z")
 
     def test_a_slip_in_the_override_changes_nothing(self):
         first = self.run_job()
