@@ -44,6 +44,17 @@ it in `safe` by hand.
 
 If the edit has a mistake, the published values stay and the job fails, so GitHub mails the owner.
 
+## Watching for news
+
+After the file, `safety/watch.py` compares the public sources with the day before and writes what is new to
+[`watch/log.md`](https://github.com/Yfelipe/quiet-bear/blob/watch/watch/log.md) on the branch `watch`, which is not part
+of the published page: new Apple releases and background security improvements, holes newly known to be used in attacks,
+a `safe` version that went up, sources that fail, and posts about Apple's devices on Google's security blog.
+
+For a newly attacked hole, or a `safe` version that went up, it also opens an issue, "Check Quiet Bear against this".
+**The log and the issues are public.** Don't answer there what Quiet Bear does or doesn't stop. iVerify's blog is left
+out, because it has no feed.
+
 ## If the job stops
 
 The job fails, and GitHub mails the owner, when a source has not been read for 3 days or `override.json` has a mistake.
@@ -54,5 +65,6 @@ To run it again: Actions, "Safety file", "Run workflow". To try it on your own c
 
 ```
 python3 safety/test_build.py
+python3 safety/test_watch.py
 python3 safety/build.py --dry-run
 ```
