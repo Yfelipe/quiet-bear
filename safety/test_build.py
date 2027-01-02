@@ -22,6 +22,7 @@ class SafetyFile(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root)
         (self.root / "safety").mkdir()
         self.sources = {name: json.loads((HERE / "fixtures" / file).read_text()) for name, file in COPIES.items()}
+        self.apple = (HERE / "fixtures/apple.xml").read_bytes()
         self.override(OVERRIDE)
 
     def override(self, value):
@@ -34,7 +35,12 @@ class SafetyFile(unittest.TestCase):
             if name in broken:
                 raise OSError("no answer")
             return copy.deepcopy(self.sources[name])
-        self.problems = build.run(self.root, now, get)
+
+        def get_feed(_):
+            if build.APPLE in broken:
+                raise OSError("no answer")
+            return self.apple
+        self.problems = build.run(self.root, now, get, get_feed)
         return self.published()
 
     def published(self):
@@ -86,6 +92,36 @@ class SafetyFile(unittest.TestCase):
         self.run_job()
         self.assertEqual((self.line("iOS", 27)["safe"], self.line("macOS", 27)["safe"]), ("27.4", "27.4"))
 
+    def apple_lists(self, *titles):
+        items = "".join(f"<item><title>{title}</title><link>https://developer.apple.com/news/releases/r/</link>"
+                        "<pubDate>Sat, 02 Jan 2027 10:00:00 PST</pubDate></item>" for title in titles)
+        self.apple = self.apple.replace(b"<item>", items.encode() + b"<item>", 1)
+
+    def test_apples_feed_raises_newest_when_sofa_is_late(self):
+        # Betas, release candidates, iPad versions, letters and lines nobody else knows don't count.
+        self.apple_lists("iOS 27.3.2 (24C200)", "iOS 27.4 beta 2 (24D5040a)", "macOS 27.4 RC (26D60)",
+                         "iPadOS 27.5 (24E1)", "macOS 27.3.1 (a) (26C91a)", "iOS 29 (26A1)")
+        now = NOW + timedelta(days=1)
+        lines = self.run_job(now)["lines"]
+        self.assertEqual(self.line("iOS", 27), {"platform": "iOS", "major": 27, "newest": "27.3.2",
+                         "newestPosted": "2027-01-02", "safe": "27.3.1", "underAttack": True})
+        self.assertEqual((self.line("macOS", 27)["newest"], len(lines)), ("27.3.1", 3))
+        # Apple's feed missing the next day: the newest stays.
+        self.assertEqual(self.run_job(now, broken=[build.APPLE])["lines"], lines)
+        # Withdrawn by Apple: it goes again.
+        self.apple = (HERE / "fixtures/apple.xml").read_bytes()
+        self.run_job(now)
+        self.assertEqual(self.line("iOS", 27)["newest"], "27.3.1")
+        self.assertEqual(self.problems, [])
+
+    def test_apples_feed_of_another_shape_counts_as_missing(self):
+        first = self.run_job()
+        for wrong in (b"", b"<html></html>", b"<rss><channel></channel></rss>",
+                      b"<!DOCTYPE x><rss/>", self.apple.replace(b"2026", b"2028")):
+            self.apple = wrong
+            self.assertEqual(self.run_job(), first)
+            self.assertNotEqual(json.loads((self.root / "safety/state.json").read_text())[build.APPLE], None)
+
     def test_safe_never_goes_down(self):
         self.release("iOS", 27, "27.4", exploited=["CVE-2027-10001"])
         self.run_job()
@@ -133,7 +169,7 @@ class SafetyFile(unittest.TestCase):
 
     def test_three_days_without_a_source_is_an_alarm(self):
         self.run_job()
-        for name in COPIES:
+        for name in [*COPIES, build.APPLE]:
             self.run_job(NOW + timedelta(days=2, hours=23), broken=[name])
             self.assertEqual(self.problems, [], name)
             self.run_job(NOW + timedelta(days=3), broken=[name])

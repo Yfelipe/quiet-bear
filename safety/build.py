@@ -12,7 +12,9 @@ import pathlib
 import re
 import sys
 import urllib.request
+import xml.etree.ElementTree as ElementTree
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SOURCES = {
@@ -20,6 +22,9 @@ SOURCES = {
     "macOS": "https://sofafeed.macadmins.io/v2/macos_data_feed.json",
     "CISA": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
 }
+# A second look at the newest versions, straight from Apple, for when SOFA is late.
+APPLE = "Apple's release feed"
+APPLE_FEED = "https://developer.apple.com/news/releases/rss/releases.rss"
 PLATFORMS = ("iOS", "macOS")
 # Quiet Bear needs iOS 27 or macOS 26. Newer lines are added by themselves.
 OLDEST_MAJOR = {"iOS": 27, "macOS": 26}
@@ -27,6 +32,8 @@ ALARM_AFTER = timedelta(days=3)
 MAX_DOWNLOAD = 64 * 1024 * 1024
 MAX_ATTACK_SITES = 2000
 VERSION = re.compile(r"(\d{1,2})\.(\d{1,2})(?:\.(\d{1,2}))?(?: \(([a-z])\))?")
+# "iOS 27.3.1 (24C101)". Betas and release candidates have a word between version and build.
+RELEASE_TITLE = re.compile(r"(iOS|macOS) (\d+(?:\.\d+){0,2}(?: \([a-z]\))?) \(\d+[A-Z]\w*\)")
 CVE = re.compile(r"CVE-\d{4}-\d{4,}")
 HOST = re.compile(r"(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])")
 PRIVATE_ENDINGS = {"local", "localhost", "internal", "lan", "home", "arpa", "test", "example", "invalid", "onion"}
@@ -106,6 +113,45 @@ def read_sofa(data, platform, now):
     return lines
 
 
+def feed_items(body):
+    """The items of an RSS feed."""
+    if b"<!DOCTYPE" in body or b"<!ENTITY" in body:
+        raise Wrong("the feed has a document type")
+    items = ElementTree.fromstring(body).findall("./channel/item")
+    if not items:
+        raise Wrong("the feed is empty")
+    return items
+
+
+def read_apple(body, now):
+    """[(platform, version, day, link)] of finished releases. It leaves out updates for older Macs."""
+    releases = []
+    for item in feed_items(body):
+        match = RELEASE_TITLE.fullmatch((item.findtext("title") or "").strip())
+        if not match or not VERSION.fullmatch(tidy(match[2])):
+            continue
+        platform, version = match[1], tidy(match[2])
+        if parse(version)[0] < OLDEST_MAJOR[platform]:
+            continue
+        posted = parsedate_to_datetime(item.findtext("pubDate"))
+        if posted > now + timedelta(days=2):
+            raise Wrong(f"{platform} {version} has a date in the future")
+        releases.append((platform, version, posted.date().isoformat(), (item.findtext("link") or "").strip()))
+    if {release[0] for release in releases} != set(PLATFORMS):
+        raise Wrong("Apple's release feed has another shape")
+    return releases
+
+
+def newest_from_apple(releases, platform, major):
+    """(version, day), or None. Versions with a letter are left out, see SAFETY_FILE.md."""
+    found = [(version, day) for name, version, day, _ in releases
+             if name == platform and parse(version)[0] == major and not parse(version)[3]]
+    if found:
+        best = max(parse(version) for version, _ in found)
+        return min((entry for entry in found if parse(entry[0]) == best), key=lambda entry: entry[1])
+    return None
+
+
 def read_override(data):
     if set(data) - {"safe", "noFixYet", "attackSites", "why"}:
         raise Wrong("override.json has an unknown entry")
@@ -130,7 +176,7 @@ def read_override(data):
 
 # Putting it together
 
-def build(feeds, exploited, override, published, made):
+def build(feeds, exploited, override, published, made, apple=None):
     """The new file. A source that could not be read is None or missing. Returns (file, problems)."""
     problems = []
     before = {(line["platform"], line["major"]): line for line in (published or {}).get("lines", [])}
@@ -141,6 +187,11 @@ def build(feeds, exploited, override, published, made):
         for major in sorted(majors):
             old, new = before.get((platform, major)), feed.get(major)
             newest = new or old
+            # Apple's own feed can only raise it. Without that feed, keep what it said before.
+            second = newest_from_apple(apple, platform, major) if apple is not None else \
+                old and (old["newest"], old["newestPosted"])
+            if second and parse(second[0]) > parse(newest["newest"]):
+                newest = {**newest, "newest": second[0], "newestPosted": second[1]}
             # Nothing attacked is known yet in a new line: its first release is safe.
             candidates = [(f"{major}.0", False)]
             if old:
@@ -187,16 +238,20 @@ def check(file):
         raise Wrong("the file is too large for the app")
 
 
-def download(url):
+def fetch(url):
     request = urllib.request.Request(url, headers={"User-Agent": "quiet-bear-safety-file"})
     with urllib.request.urlopen(request, timeout=60) as response:
         body = response.read(MAX_DOWNLOAD + 1)
     if len(body) > MAX_DOWNLOAD:
         raise Wrong("too large")
-    return json.loads(body)
+    return body
 
 
-def run(root, now, get=download, dry_run=False):
+def download(url):
+    return json.loads(fetch(url))
+
+
+def run(root, now, get=download, get_feed=fetch, dry_run=False):
     """Returns the problems a person should look at."""
     def load(path, default=None):
         return json.loads((root / path).read_text()) if (root / path).exists() else default
@@ -204,10 +259,15 @@ def run(root, now, get=download, dry_run=False):
     published = load("safety.json")
     last_read = load("safety/state.json", {})
     problems, results = [], {}
-    for name, url in SOURCES.items():
+    work = {
+        "iOS": lambda: read_sofa(get(SOURCES["iOS"]), "iOS", now),
+        "macOS": lambda: read_sofa(get(SOURCES["macOS"]), "macOS", now),
+        "CISA": lambda: read_cisa(get(SOURCES["CISA"])),
+        APPLE: lambda: read_apple(get_feed(APPLE_FEED), now),
+    }
+    for name, read in work.items():
         try:
-            data = get(url)
-            results[name] = read_cisa(data) if name == "CISA" else read_sofa(data, name, now)
+            results[name] = read()
             last_read[name] = stamp(now)
         except Exception as error:  # any fault in a source means: keep yesterday's values
             print(f"Could not use {name}: {error!r}", file=sys.stderr)
@@ -225,7 +285,8 @@ def run(root, now, get=download, dry_run=False):
     times = [last_read.get(platform) for platform in PLATFORMS]
     if None in times:
         raise Wrong("the versions have never been read, so there is nothing to publish")
-    file, more = build(results, results.get("CISA"), override, published, min(times))
+    file, more = build(results, results.get("CISA"), override, published, min(times),
+                       results.get(APPLE))
     check(file)
     text = json.dumps(file, indent=2) + "\n"
     if dry_run:

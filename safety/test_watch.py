@@ -13,8 +13,8 @@ import watch
 
 HERE = pathlib.Path(__file__).resolve().parent
 NOW = datetime(2027, 1, 3, 6, tzinfo=timezone.utc)
-FEED = """<rss version="2.0"><channel><title>Security</title>
-<item><title>{title}</title><link>{link}</link><description>{text}</description></item></channel></rss>"""
+FEED = """<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Security</title>
+<item><title>{title}</title><link>{link}</link><description>{text}</description><content:encoded>{full}</content:encoded></item></channel></rss>"""
 
 
 class Watch(unittest.TestCase):
@@ -24,10 +24,12 @@ class Watch(unittest.TestCase):
         names = {"iOS": "ios.json", "macOS": "macos.json", "CISA": "cisa.json"}
         self.sources = {name: json.loads((HERE / "fixtures" / file).read_text()) for name, file in names.items()}
         self.published = {"lines": [{"platform": "iOS", "major": 27, "safe": "27.3.1"}]}
+        self.apple = (HERE / "fixtures/apple.xml").read_bytes()
+        self.lab = FEED.format(title="A talk", link="https://citizenlab.ca/talk/", text="", full="").encode()
         self.post("Passwords", "Nothing here")
 
     def post(self, title, text="", link="https://blog.google/security/a-post/"):
-        self.posts = FEED.format(title=title, text=text, link=link).encode()
+        self.posts = FEED.format(title=title, text=text, link=link, full="On iPhone too").encode()
 
     def look(self, broken=()):
         def get(url):
@@ -36,11 +38,13 @@ class Watch(unittest.TestCase):
                 raise OSError("no answer")
             return copy.deepcopy(self.sources[name])
 
-        def get_posts(_):
-            if "posts" in broken:
+        def get_feed(url):
+            name, body = {build.APPLE_FEED: ("apple", self.apple), "https://citizenlab.ca/feed/": ("lab", self.lab),
+                          "https://blog.google/security/rss/": ("posts", self.posts)}[url]
+            if name in broken:
                 raise OSError("no answer")
-            return self.posts
-        return watch.run(self.folder, self.published, NOW, get, get_posts)
+            return body
+        return watch.run(self.folder, self.published, NOW, get, get_feed)
 
     def issue(self):
         file = self.folder / "issue.md"
@@ -121,6 +125,29 @@ class Watch(unittest.TestCase):
         self.release("27.4", ActivelyExploitedCVEs=["CVE-2027-10001"])
         self.look()
         self.assertIn("CVE-2027-10001", self.issue())
+
+    def test_a_release_that_sofa_lacks_is_logged_from_apples_feed_once(self):
+        self.look()
+        self.apple = self.apple.replace(
+            b"<item>", b"<item><title>iOS 27.3.2 (24C200)</title><link>https://developer.apple.com/news/releases/r/"
+            b"</link><pubDate>Sat, 02 Jan 2027 10:00:00 PST</pubDate></item><item>", 1)
+        line, = self.look()
+        self.assertIn("iOS 27.3.2 ([Apple's page](https://developer.apple.com/news/releases/r/)). SOFA does not", line)
+        self.assertIsNone(self.issue())
+        # When SOFA has it and it fixes an attacked hole, the issue still comes.
+        self.release("27.3.2", ActivelyExploitedCVEs=["CVE-2027-10001"])
+        self.look()
+        self.assertIn("Fixed in iOS 27.3.2", self.issue())
+
+    def test_the_citizen_lab_is_searched_in_full_but_only_logged(self):
+        self.look()
+        self.lab = FEED.format(title="A spyware report", link="https://citizenlab.ca/report/", text="",
+                               full="&lt;p&gt;Found on an iPhone&lt;/p&gt;").encode()
+        self.assertEqual(self.look(), ["New post from The Citizen Lab: [A spyware report](https://citizenlab.ca/report/)"])
+        self.assertIsNone(self.issue())
+        self.lab = FEED.format(title="A talk", link="https://citizenlab.ca/talk2/", text="",
+                               full="&lt;img src='iphone.png'&gt;").encode()
+        self.assertEqual(self.look(), [])
 
     def test_parts(self):
         def part(component, description=""):
