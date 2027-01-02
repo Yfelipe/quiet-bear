@@ -1,0 +1,8 @@
+{
+  "why": "iOS 27: the d0wnp0ur attacks, fixed by 27.3.1. Neither SOFA nor CISA lists them yet (2 January 2027).",
+  "safe": {
+    "iOS": { "27": "27.3.1" }
+  },
+  "noFixYet": false,
+  "attackSites": []
+}
