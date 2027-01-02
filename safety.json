@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "made": "2027-01-02T09:48:58Z",
+  "lines": [
+    {
+      "platform": "iOS",
+      "major": 27,
+      "newest": "27.3.1",
+      "newestPosted": "2026-12-21",
+      "safe": "27.3.1",
+      "underAttack": true
+    },
+    {
+      "platform": "macOS",
+      "major": 26,
+      "newest": "26.7.5",
+      "newestPosted": "2026-12-21",
+      "safe": "26.7.3",
+      "underAttack": true
+    },
+    {
+      "platform": "macOS",
+      "major": 27,
+      "newest": "27.3.1",
+      "newestPosted": "2026-12-21",
+      "safe": "27.3",
+      "underAttack": true
+    }
+  ],
+  "noFixYet": false,
+  "attackSites": []
+}
